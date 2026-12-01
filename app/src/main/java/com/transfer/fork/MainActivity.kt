@@ -89,7 +89,8 @@ class MainActivity : AppCompatActivity() {
                         val entries = listOfNotNull(
                             state.hosts.localIp?.let { IpEntry("WiFi:", "$it:${state.port}") },
                             state.hosts.localHostname?.let { IpEntry("Hostname:", "$it:${state.port}") },
-                            state.hosts.hotspotIp?.let { IpEntry("Hotspot:", "$it:${state.port}") }
+                            state.hosts.hotspotIp?.let { IpEntry("Hotspot:", "$it:${state.port}") },
+                            state.hosts.usbIp?.let { IpEntry("USB:", "$it:${state.port}") }
                         )
                         updateIpDisplay(entries)
                     }
@@ -224,12 +225,7 @@ class MainActivity : AppCompatActivity() {
 
         val raw = display.substringAfter(": ").trim()
         if (raw.isEmpty()) return noIp();
-        return "http://${raw}";
-
-        val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText("IP", raw))
-        Toast.makeText(this, R.string.ip_copied_to_clipboard, Toast.LENGTH_SHORT).show()
-
+        "http://${raw}"
     }
 
     private fun setupClickListeners() {
@@ -425,7 +421,8 @@ class MainActivity : AppCompatActivity() {
                                         "$it:${state.port}"
                                     )
                                 },
-                                hosts.hotspotIp?.let { IpEntry("Hotspot:", "$it:${state.port}") }
+                                hosts.hotspotIp?.let { IpEntry("Hotspot:", "$it:${state.port}") },
+                                hosts.usbIp?.let { IpEntry("USB:", "$it:${state.port}") }
                             )
 
                             updateIpDisplay(entries)

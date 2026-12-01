@@ -17,8 +17,10 @@ serde_json = "1.0.154"
 serde_urlencoded = "0.7.1"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "fs", "io-util", "macros", "sync"] }
 tokio-util = { version = "0.7.20", features = ["io"] }
-tower-http = { version = "0.7.1", features = ["cors"] }
 zip = "6"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
 
 [lib]
 crate-type = ["rlib", "cdylib"]
@@ -28,3 +30,4 @@ opt-level = "z"
 lto = true
 codegen-units = 1
 strip = true
+panic = "abort"

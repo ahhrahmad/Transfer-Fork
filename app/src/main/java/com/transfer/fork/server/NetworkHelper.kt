@@ -9,6 +9,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.os.Build
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -25,11 +26,13 @@ data class NetworkInfo(
     val localIp: String? = null,        // e.g. 192.168.1.42
     val localHostname: String? = null,  // e.g. pixel‑2.lan
     val hotspotIp: String? = null,       // e.g. 10.0.0.1 (when acting as hotspot)
+    val usbIp: String? = null,           // e.g. 192.168.42.129 (USB tethering)
 ) {
     val mainIp: String?
         get() =  when {
             localIp != null -> localIp
             hotspotIp != null -> hotspotIp
+            usbIp != null -> usbIp
             else -> null
     }
 }
@@ -42,7 +45,7 @@ data class NetworkInfo(
 class NetworkHelper(context: Context,
                     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 ) {
-    private data class IpInfo(val wifiAddress: Inet4Address?, val hotspotIp: String?)
+    private data class IpInfo(val wifiAddress: Inet4Address?, val hotspotIp: String?, val usbIp: String?)
 
     private val applicationContext = context.applicationContext
     private val connectivityManager =
@@ -77,9 +80,13 @@ class NetworkHelper(context: Context,
      * Registers the network callback to start listening for network changes.
      */
     fun register() {
-        val networkRequest = NetworkRequest.Builder()
+        // Watch Wi-Fi and, on Android 12+, USB tethering which also carries the server.
+        val builder = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-            .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.addTransportType(NetworkCapabilities.TRANSPORT_USB)
+        }
+        val networkRequest = builder.build()
         try {
             connectivityManager.registerNetworkCallback(networkRequest, networkCallback)
         } catch (e: SecurityException) {
@@ -123,6 +130,7 @@ class NetworkHelper(context: Context,
             localIp = newLocalIp?.hostAddress,
             localHostname = newHostname,
             hotspotIp = newHotspot,
+            usbIp = ipInfo.usbIp,
         )
 
         if (newSnapshot != _networkInfo.value) {
@@ -154,37 +162,41 @@ class NetworkHelper(context: Context,
     }
 
 
+    private fun isUsbInterface(name: String): Boolean =
+        name.startsWith("ncm") || name.startsWith("usb") || name.startsWith("rndis")
+
     /**
      * Scans all active network interfaces to find the device's local IPv4 addresses
-     * for both the Wi‑Fi client and the hotspot.
+     * for the Wi‑Fi client, the hotspot and USB tethering.
      *
      * If [wifiName], its address will be used
-     * as the Wi‑Fi IP . Otherwise, the first interface will be treated as Wi‑Fi,
-     * and the second (if any) as hotspot.
+     * as the Wi‑Fi IP . Otherwise, the first non-USB interface will be treated as
+     * hotspot, and USB interfaces as USB tethering.
      *
-     * @return An [IpInfo] containing the nullable Wi‑Fi and hotspot IP addresses.
+     * @return An [IpInfo] containing the nullable Wi‑Fi, hotspot and USB IP addresses.
      */
     private fun findIpAddresses(wifiName:String?): IpInfo {
-        var wifiAddress: Inet4Address? = null
-        var hotspotIp: String? = null
-
-        // Collect all relevant interfaces (Wi‑Fi or hotspot)
+        // Collect all relevant interfaces (Wi‑Fi, hotspot or USB tethering)
         val interfaces = NetworkInterface
             .getNetworkInterfaces()
             .toList()
             .asSequence()
-            .filter { it.name.startsWith("wlan") || it.name.startsWith("ap") || it.name.startsWith("swlan")|| it.name.startsWith("wifi") }
+            .filter {
+                it.name.startsWith("wlan") || it.name.startsWith("ap") ||
+                    it.name.startsWith("swlan") || it.name.startsWith("wifi") ||
+                    isUsbInterface(it.name)
+            }
             .filter { it.isUp && !it.isLoopback }
             .toList()
         if (interfaces.isEmpty()) {
-            Timber.w("No Wi‑Fi or hotspot interfaces found")
-            return IpInfo(null, null)
+            Timber.w("No Wi‑Fi, hotspot or USB interfaces found")
+            return IpInfo(null, null, null)
         }
         val chosenWifi = wifiName?.let { name ->
             interfaces.find { it.name == name } ?: run { Timber.e("Wi‑Fi IP on interface $name not found"); null }
         }
-        // Determine the hotspot interface as the first other one
-        val chosenHotspot = interfaces.firstOrNull { it.name != chosenWifi?.name }
+        val chosenHotspot = interfaces.firstOrNull { it.name != chosenWifi?.name && !isUsbInterface(it.name) }
+        val chosenUsb = interfaces.firstOrNull { isUsbInterface(it.name) }
 
         // Helper to extract IPv4
         fun extractIp(nif: NetworkInterface?): Inet4Address? = nif
@@ -194,19 +206,23 @@ class NetworkHelper(context: Context,
             ?.find { !it.isLoopbackAddress }
 
         // Extract IPs
-        wifiAddress = extractIp(chosenWifi).also {
+        val wifiAddress = extractIp(chosenWifi).also {
             if (it != null) Timber.i("Wi‑Fi on ${chosenWifi?.name} → ${it.hostAddress}")
             else Timber.w("No IPv4 address on Wi‑Fi interface ${chosenWifi?.name}")
         }
 
-        hotspotIp = extractIp(chosenHotspot)?.hostAddress?.also {
+        val hotspotIp = extractIp(chosenHotspot)?.hostAddress?.also {
             Timber.i("Hotspot on ${chosenHotspot?.name} → $it")
         } ?: run {
             Timber.w("No hotspot interface or no IPv4 address on hotspot interface")
             null
         }
 
-        return IpInfo(wifiAddress, hotspotIp)
+        val usbIp = extractIp(chosenUsb)?.hostAddress?.also {
+            Timber.i("USB tethering on ${chosenUsb?.name} → $it")
+        }
+
+        return IpInfo(wifiAddress, hotspotIp, usbIp)
     }
 
 

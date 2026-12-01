@@ -5,8 +5,8 @@
 use crate::fs::{format_size, sanitize_name, Fs, Hooks};
 use axum::{
     body::{Body, Bytes},
-    extract::{ConnectInfo, Multipart, Path, State},
-    http::{header, HeaderMap, HeaderName, HeaderValue, Request, StatusCode},
+    extract::{ConnectInfo, DefaultBodyLimit, Multipart, Path, State},
+    http::{header, HeaderMap, HeaderValue, Request, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::get,
@@ -47,23 +47,10 @@ pub fn app(state: Arc<AppState>) -> Router {
         .route("/assets/{file}", get(asset_route))
         .merge(guarded)
         .layer(middleware::from_fn_with_state(state.clone(), ip_gate))
-        .layer(
-            tower_http::cors::CorsLayer::new()
-                .allow_origin(tower_http::cors::AllowOrigin::mirror_request())
-                .allow_credentials(true)
-                .allow_methods([
-                    axum::http::Method::GET,
-                    axum::http::Method::POST,
-                    axum::http::Method::PUT,
-                    axum::http::Method::DELETE,
-                    axum::http::Method::OPTIONS,
-                ])
-                .allow_headers([
-                    header::CONTENT_TYPE,
-                    header::AUTHORIZATION,
-                    HeaderName::from_static("x-file-name"),
-                ]),
-        )
+        .layer(middleware::from_fn(same_origin))
+        // Uploads stream straight to disk, so axum's 2 MB multipart default does
+        // not bound memory and only breaks large files.
+        .layer(DefaultBodyLimit::disable())
         .with_state(state)
 }
 
@@ -173,7 +160,10 @@ async fn basic_auth(
         .and_then(|raw| String::from_utf8(raw).ok())
         .and_then(|creds| creds.split_once(':').map(|(_, pass)| pass.to_string()));
 
-    if supplied.as_deref() == Some(expected) {
+    if supplied
+        .as_deref()
+        .is_some_and(|pass| constant_time_eq(pass.as_bytes(), expected.as_bytes()))
+    {
         next.run(req).await
     } else {
         (
@@ -183,6 +173,35 @@ async fn basic_auth(
         )
             .into_response()
     }
+}
+
+/// Rejects browser requests whose `Origin` is not this server, which blocks
+/// CSRF from other pages on the LAN. Non-browser clients send no Origin.
+async fn same_origin(headers: HeaderMap, req: Request<Body>, next: Next) -> Response {
+    let Some(origin) = headers
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return next.run(req).await;
+    };
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    let same = origin.eq_ignore_ascii_case(&format!("http://{host}"))
+        || origin.eq_ignore_ascii_case(&format!("https://{host}"));
+    if same {
+        next.run(req).await
+    } else {
+        text(403, "Cross-origin request denied.")
+    }
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 // --- handlers ---
@@ -408,6 +427,11 @@ async fn zip_response(st: Arc<AppState>, wanted: Option<Vec<String>>) -> Respons
     resp
 }
 
+async fn discard(st: &AppState, name: String) {
+    let fs = st.fs.clone();
+    let _ = call(move || fs.delete(&name)).await;
+}
+
 async fn write_body(body: Body, file: std::fs::File) -> Result<u64, String> {
     let mut out = tokio::fs::File::from_std(file);
     let mut stream = body.into_data_stream();
@@ -442,16 +466,31 @@ async fn upload(State(st): State<Arc<AppState>>, mut multipart: Multipart) -> Re
         let mut field = field;
         let mut out = tokio::fs::File::from_std(created.file);
         let mut failed = None;
-        while let Ok(Some(chunk)) = field.chunk().await {
-            if let Err(e) = out.write_all(&chunk).await {
-                failed = Some(e.to_string());
-                break;
+        loop {
+            match field.chunk().await {
+                Ok(Some(chunk)) => {
+                    if let Err(e) = out.write_all(&chunk).await {
+                        failed = Some(e.to_string());
+                        break;
+                    }
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    failed = Some(e.to_string());
+                    break;
+                }
             }
         }
         if let Some(e) = failed {
+            drop(out);
+            discard(&st, created.name).await;
             return text(500, format!("Upload error: {e}"));
         }
-        let _ = out.flush().await;
+        if let Err(e) = out.flush().await {
+            drop(out);
+            discard(&st, created.name).await;
+            return text(500, format!("Upload error: {e}"));
+        }
         hooks.on_change();
         uploaded.push(created.name);
     }
@@ -477,12 +516,17 @@ async fn put_file(
         Ok(c) => c,
         Err(e) => return text(500, format!("Error during PUT upload: {e}")),
     };
-    match write_body(body, created.file).await {
+    let stored = created.name;
+    let file = created.file;
+    match write_body(body, file).await {
         Ok(_) => {
             hooks.on_change();
-            text(201, format!("File '{}' uploaded via PUT.", created.name))
+            text(201, format!("File '{stored}' uploaded via PUT."))
         }
-        Err(e) => text(500, format!("Error during PUT upload: {e}")),
+        Err(e) => {
+            discard(&st, stored).await;
+            text(500, format!("Error during PUT upload: {e}"))
+        }
     }
 }
 
@@ -519,5 +563,74 @@ async fn delete_raw(State(st): State<Arc<AppState>>, Path(name): Path<String>) -
     match delete_file(&st, &name).await {
         Ok(()) => text(200, format!("File '{name}' deleted.")),
         Err(e) => text(500, format!("Error: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tower::ServiceExt;
+
+    fn temp_app() -> (Router, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("transfer-core-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let state = Arc::new(AppState {
+            fs: Arc::new(crate::fs::LocalFs::new(&dir).unwrap()),
+            hooks: Arc::new(crate::fs::NoHooks),
+            password: None,
+            assets: HashMap::new(),
+        });
+        (app(state), dir)
+    }
+
+    fn req(body: Vec<u8>, headers: &[(&str, &str)]) -> Request<Body> {
+        let mut builder = Request::builder()
+            .method("POST")
+            .uri("/api/upload")
+            .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 12345))));
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        builder.body(Body::from(body)).unwrap()
+    }
+
+    fn multipart(boundary: &str, payload: &[u8]) -> Vec<u8> {
+        let mut body = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"big.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+        )
+        .into_bytes();
+        body.extend_from_slice(payload);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        body
+    }
+
+    #[tokio::test]
+    async fn uploads_beyond_axum_default_limit() {
+        let (app, dir) = temp_app();
+        let payload = vec![0x5a; 3 * 1024 * 1024];
+        let boundary = "test-boundary";
+        let res = app
+            .oneshot(req(
+                multipart(boundary, &payload),
+                &[("content-type", "multipart/form-data; boundary=test-boundary")],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(std::fs::read(dir.join("big.bin")).unwrap(), payload);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn rejects_cross_origin_browser_request() {
+        let (app, _dir) = temp_app();
+        let res = app
+            .oneshot(req(
+                multipart("b", b"x"),
+                &[("origin", "http://evil.example"), ("host", "127.0.0.1:8000")],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
     }
 }

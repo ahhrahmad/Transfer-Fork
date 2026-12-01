@@ -35,9 +35,11 @@ android {
     val cargoNdk = tasks.register<Exec>("cargoNdk") {
         workingDir = rustCore
         environment("ANDROID_NDK_HOME", System.getenv("ANDROID_NDK_HOME") ?: "/opt/android-ndk")
+        // Drop stale ABIs from previous builds, e.g. after removing a target.
+        doFirst { file("../app/src/main/jniLibs").deleteRecursively() }
         commandLine(
             cargo.absolutePath, "ndk",
-            "-t", "arm64-v8a", "-t", "armeabi-v7a", "-t", "x86_64",
+            "-t", "arm64-v8a", "-t", "x86_64",
             "-o", "../app/src/main/jniLibs",
             "build", "--release",
         )
@@ -58,6 +60,7 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -82,8 +85,6 @@ dependencies {
     implementation(libs.androidx.appcompat)
     implementation(libs.material)
     implementation(libs.androidx.constraintlayout)
-    implementation(libs.androidx.navigation.fragment.ktx)
-    implementation(libs.androidx.navigation.ui.ktx)
 
     implementation(libs.androidx.preference.ktx)
     implementation(libs.timber)
