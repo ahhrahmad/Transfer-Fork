@@ -225,7 +225,7 @@ class MainActivity : AppCompatActivity() {
 
         val raw = display.substringAfter(": ").trim()
         if (raw.isEmpty()) return noIp();
-        "http://${raw}"
+        return "http://${raw}"
     }
 
     private fun setupClickListeners() {
