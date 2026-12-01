@@ -23,6 +23,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -31,7 +32,9 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import timber.log.Timber
+import java.util.concurrent.ConcurrentHashMap
 
 data class IpPermissionRequest(val ipAddress: String, val deferred: CompletableDeferred<Boolean>)
 
@@ -55,8 +58,11 @@ class FileServerService : Service(), SharedPreferences.OnSharedPreferenceChangeL
     val pullRefresh: SharedFlow<Unit> = _pullRefresh.asSharedFlow()
 
     private lateinit var sharedPreferences: SharedPreferences
-    private val approvedIps = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val approvedIps = ConcurrentHashMap<String, Long>()
     private lateinit var networkHelper: NetworkHelper
+    
+    // Timeout untuk approval (5 detik) untuk mencegah hang
+    private val approvalTimeout = 5000L
 
     var currentSharedFolderUri: Uri? = null
         private set
@@ -303,25 +309,45 @@ class FileServerService : Service(), SharedPreferences.OnSharedPreferenceChangeL
     }
 
     suspend fun requestIpApprovalFromClient(ipAddress: String): Boolean {
+        val startTime = System.currentTimeMillis()
         logger.d("Requesting IP approval from $ipAddress")
+        
         val now = System.currentTimeMillis()
         approvedIps.entries.removeIf { (_, expiryTime) -> expiryTime <= now }
-        if (approvedIps.containsKey(ipAddress)) return true
+        if (approvedIps.containsKey(ipAddress)) {
+            logger.i("IP $ipAddress already approved (cached)")
+            return true
+        }
 
         // Rust asks from several worker threads at once; pack them onto one prompt per IP.
         val (deferred, isOwner) = synchronized(pendingNotificationRequests) {
             val existing = pendingNotificationRequests[ipAddress]
             if (existing != null) {
+                logger.d("Using existing deferred for $ipAddress")
                 existing to false
             } else {
+                logger.d("Creating new deferred for $ipAddress")
                 CompletableDeferred<Boolean>()
                     .also { pendingNotificationRequests[ipAddress] = it } to true
             }
         }
+        
         if (!isOwner) {
             return try {
-                deferred.await()
+                logger.d("Waiting for deferred approval for $ipAddress")
+                val result = withTimeout(approvalTimeout) {
+                    deferred.await()
+                }
+                val waitTime = System.currentTimeMillis() - startTime
+                logger.i("Deferred approval for $ipAddress: $result (${waitTime}ms)")
+                result
+            } catch (e: TimeoutCancellationException) {
+                val waitTime = System.currentTimeMillis() - startTime
+                logger.w("Timeout waiting for approval for $ipAddress (${waitTime}ms)")
+                false
             } catch (e: CancellationException) {
+                val waitTime = System.currentTimeMillis() - startTime
+                logger.w("Approval for $ipAddress was cancelled (${waitTime}ms)")
                 false
             }
         }
@@ -335,11 +361,20 @@ class FileServerService : Service(), SharedPreferences.OnSharedPreferenceChangeL
         }
 
         val approved = try {
-            deferred.await()
+            logger.d("Waiting for approval response for $ipAddress")
+            withTimeout(approvalTimeout) {
+                deferred.await()
+            }
+        } catch (e: TimeoutCancellationException) {
+            val waitTime = System.currentTimeMillis() - startTime
+            logger.w("Timeout waiting for approval response for $ipAddress (${waitTime}ms)")
+            false
         } catch (e: CancellationException) {
-            logger.w("IP approval for $ipAddress was cancelled.")
+            val waitTime = System.currentTimeMillis() - startTime
+            logger.w("IP approval for $ipAddress was cancelled (${waitTime}ms)")
             false
         }
+        
         // Removal and cache write must be atomic, or a fast-follow request sees
         // no pending prompt and no cached approval -> its prompt is never shown
         // and the Rust worker thread blocks forever.
@@ -347,9 +382,14 @@ class FileServerService : Service(), SharedPreferences.OnSharedPreferenceChangeL
             pendingNotificationRequests.remove(ipAddress)
             if (approved) {
                 approvedIps[ipAddress] = now + Constants.IP_PERMISSION_VALIDITY_MS
+                logger.i("IP $ipAddress approved and cached")
+            } else {
+                logger.i("IP $ipAddress denied")
             }
         }
-        logger.i("IP approval for $ipAddress: $approved")
+        
+        val totalTime = System.currentTimeMillis() - startTime
+        logger.i("IP approval process for $ipAddress completed: $approved (${totalTime}ms)")
         return approved
     }
 

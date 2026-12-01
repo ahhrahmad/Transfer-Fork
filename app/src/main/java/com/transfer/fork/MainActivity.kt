@@ -494,26 +494,36 @@ class MainActivity : AppCompatActivity() {
                 fileServerService!!.ipPermissionRequests.collect { request ->
                     val ip = request.ipAddress
                     val deferred = request.deferred
+                    val startTime = System.currentTimeMillis()
+                    
+                    Timber.d("Received IP permission request for $ip")
+                    
                     if (ipPermissionDialogs.containsKey(ip) || deferred.isCompleted) return@collect
+
                     val dialog =
                         MaterialAlertDialogBuilder(this@MainActivity).setTitle(getString(R.string.permission_request_title))
                             .setMessage(getString(R.string.permission_request_message, ip))
                             .setPositiveButton(getString(R.string.allow)) { _, _ ->
-                                deferred.complete(
-                                    true
-                                )
+                                Timber.i("User approved IP: $ip")
+                                deferred.complete(true)
+                                ipPermissionDialogs.remove(ip)
                             }
                             .setNegativeButton(getString(R.string.deny)) { _, _ ->
-                                deferred.complete(
-                                    false
-                                )
+                                Timber.i("User denied IP: $ip")
+                                deferred.complete(false)
+                                ipPermissionDialogs.remove(ip)
                             }
                             .setOnDismissListener {
+                                Timber.i("User cancelled IP dialog for $ip")
                                 if (!deferred.isCompleted) deferred.complete(false)
                                 ipPermissionDialogs.remove(ip)
                             }.create()
+                    
                     ipPermissionDialogs[ip] = dialog
                     dialog.show()
+                    
+                    val dialogTime = System.currentTimeMillis() - startTime
+                    Timber.d("IP dialog shown for $ip (${dialogTime}ms)")
                 }
             }
         }

@@ -116,13 +116,15 @@ class NetworkHelper(context: Context,
      * Fetches the current local IP address and updates the state flow.
      */
     private fun refresh() = scope.launch {
+        val startTime = System.currentTimeMillis()
+        Timber.i("Starting network refresh")
+        
         val wifiname = getWifiInterfaceName(applicationContext)
         Timber.i("Wifi interface name: $wifiname")
 
         val ipInfo = findIpAddresses(wifiname)
         val newLocalIp = ipInfo.wifiAddress
         val newHotspot = ipInfo.hotspotIp
-
 
         val newHostname = newLocalIp?.let { findHostname(it) }
 
@@ -135,7 +137,11 @@ class NetworkHelper(context: Context,
 
         if (newSnapshot != _networkInfo.value) {
             _networkInfo.value = newSnapshot
-            Timber.i("Network info updated → $newSnapshot")
+            val duration = System.currentTimeMillis() - startTime
+            Timber.i("Network info updated → $newSnapshot (${duration}ms)")
+        } else {
+            val duration = System.currentTimeMillis() - startTime
+            Timber.i("Network info unchanged (${duration}ms)")
         }
     }
     private suspend fun findHostname(addr: Inet4Address): String? = withContext(Dispatchers.IO) {
