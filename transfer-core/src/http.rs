@@ -32,13 +32,18 @@ pub fn app(state: Arc<AppState>) -> Router {
         .route("/api/files", get(files))
         .route("/api/download/{name}", get(download))
         .route("/api/zip", get(zip_all).post(zip_selected))
-        .route("/api/upload", axum::routing::post(upload))
+        .route(
+            "/api/upload",
+            axum::routing::post(upload).layer(DefaultBodyLimit::disable()),
+        )
         .route("/api/delete", axum::routing::post(delete_api))
         .route(
             "/{name}",
             get(download)
                 .put(put_file)
-                .delete(delete_raw),
+                .delete(delete_raw)
+                // Large PUT bodies stream to disk; other routes keep the 2 MB cap.
+                .layer(DefaultBodyLimit::disable()),
         )
         .route_layer(middleware::from_fn_with_state(state.clone(), basic_auth));
 
@@ -48,9 +53,6 @@ pub fn app(state: Arc<AppState>) -> Router {
         .merge(guarded)
         .layer(middleware::from_fn_with_state(state.clone(), ip_gate))
         .layer(middleware::from_fn(same_origin))
-        // Uploads stream straight to disk, so axum's 2 MB multipart default does
-        // not bound memory and only breaks large files.
-        .layer(DefaultBodyLimit::disable())
         .with_state(state)
 }
 
@@ -572,7 +574,13 @@ mod tests {
     use tower::ServiceExt;
 
     fn temp_app() -> (Router, std::path::PathBuf) {
-        let dir = std::env::temp_dir().join(format!("transfer-core-test-{}", std::process::id()));
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "transfer-core-test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         let state = Arc::new(AppState {
             fs: Arc::new(crate::fs::LocalFs::new(&dir).unwrap()),
@@ -632,5 +640,48 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn zip_round_trip() {
+        use std::io::Read;
+
+        let (app, dir) = temp_app();
+        std::fs::write(dir.join("hello.txt"), b"hello zip").unwrap();
+        let request = Request::builder()
+            .method("GET")
+            .uri("/api/zip")
+            .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 12345))))
+            .body(Body::empty())
+            .unwrap();
+        let res = app.oneshot(request).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        let body = axum::body::to_bytes(res.into_body(), 10 * 1024 * 1024)
+            .await
+            .unwrap();
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(body)).unwrap();
+        let mut text = String::new();
+        archive
+            .by_name("hello.txt")
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        assert_eq!(text, "hello zip");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn non_upload_routes_keep_default_limit() {
+        let (app, dir) = temp_app();
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/delete")
+            .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 12345))))
+            .body(Body::from(vec![b'a'; 3 * 1024 * 1024]))
+            .unwrap();
+        let res = app.oneshot(request).await.unwrap();
+        assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        std::fs::remove_dir_all(dir).ok();
     }
 }

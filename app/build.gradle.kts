@@ -11,8 +11,8 @@ android {
         applicationId = "com.transfer.fork"
         minSdk = 29
         targetSdk = 35
-        versionCode = 601
-        versionName = "0.6.1-fork.1"
+        versionCode = 602
+        versionName = "0.6.2-fork.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -61,6 +61,8 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            // Phones are arm64; x86_64 stays in debug for emulators.
+            ndk { abiFilters += "arm64-v8a" }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -114,6 +116,5 @@ dependencies {
 
     // QR Code generation
     implementation(libs.zxing.core)
-    implementation(libs.zxing.android.embedded)
 
 }

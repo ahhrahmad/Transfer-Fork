@@ -60,6 +60,16 @@ jobs:
       - name: Test Rust core
         run: cargo test --manifest-path transfer-core/Cargo.toml
 
+      - name: Lint
+        run: ./gradlew lintDebug
+
+      - name: Upload lint report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: lint-report
+          path: app/build/reports/lint-results-debug.*
+
       - name: Build debug APK
         run: ./gradlew assembleDebug
 

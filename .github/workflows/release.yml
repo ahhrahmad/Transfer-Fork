@@ -70,6 +70,14 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: ./gradlew assembleRelease
 
+      - name: Check APK size and ABI
+        run: |
+          apk=app/build/outputs/apk/release/app-release.apk
+          ls -lh "$apk"
+          unzip -l "$apk" | sort -k1,1nr | head -15
+          unzip -l "$apk" | grep -q 'lib/arm64-v8a/'
+          ! unzip -l "$apk" | grep -q 'lib/x86_64/'
+
       - name: Upload APK
         uses: actions/upload-artifact@v7
         with:
