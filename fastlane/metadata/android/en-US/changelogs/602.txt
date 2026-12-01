@@ -1,0 +1,5 @@
+Fixes and improvements:
+* uploads larger than 2 MB work again
+* USB tethering IP detected for the server address
+* cross-origin requests from other sites are blocked
+* release APK 43% smaller (4.4 MB): arm64-only, trimmed zip codecs, unused resources removed

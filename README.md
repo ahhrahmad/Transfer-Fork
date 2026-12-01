@@ -83,7 +83,10 @@ The original, unchanged release is at [matan-h/Transfer releases](https://github
 
 - Package / applicationId: `com.matanh.transfer` → `com.transfer.fork`
 - HTTP core rewritten in Rust (`transfer-core/`, [axum](https://crates.io/crates/axum)), invoked from Kotlin through JNI. The original Ktor server and its dependencies (`ktor-server-*`) were removed.
-- Native libraries for `arm64-v8a`, `armeabi-v7a`, and `x86_64` are built from `transfer-core/` via `cargo-ndk` (`./gradlew cargoNdk` or `assembleDebug`).
+- Native libraries are built from `transfer-core/` via `cargo-ndk` (`./gradlew cargoNdk` or `assembleDebug`). Release builds ship only `arm64-v8a`; debug builds also include `x86_64` for emulators.
+- Uploads larger than 2 MB now work (the body limit is disabled only for upload/PUT routes, and interrupted uploads leave no partial file); USB tethering interfaces are detected so the server address settles on the tethering IP.
+- Cross-origin requests from other websites are rejected; same-origin requests and local tools still work.
+- Release APK shrunk from 7.8 MB to 4.4 MB by shipping arm64 only, building the `zip` crate with Deflate only, and dropping unused dependencies and resources.
 - Material You / Material 3 UI, dynamic colors, `values-v31` and `values-night-v31` themes; A12+ devices follow the wallpaper.
 - New adaptive launcher icon: `folder_open` glyph (Material Symbols, Apache-2.0) on white; themed (monochrome) layer included. Setup and About layout updated to match.
 - Icons replaced with Material Symbols Rounded; the Settings toggle is a Material 3 `MaterialSwitch`.
@@ -95,7 +98,7 @@ The original, unchanged release is at [matan-h/Transfer releases](https://github
 - Added fork attribution and a "My GitHub" link to the About screen; the original author credit is retained.
 - Instrumented tests (`AppFlowTest`) run against the Rust server; DocumentsUI interactions made locale-tolerant; 5/5 tests pass on the test device.
 
-Known limitations compared to upstream: release builds need the fork's keystore (see above); upload support on cloud/non-seekable document providers relies on chunked streaming (no `sendfile`); this is a personal fork with no support or release cadence promised.
+Known limitations compared to upstream: release builds need the fork's keystore (see above); upload support on cloud/non-seekable document providers relies on chunked streaming (no `sendfile`); the server has no upload size cap or rate limit beyond the IP-approval prompt; this is a personal fork with no support or release cadence promised.
 
 ## Getting Started
 
