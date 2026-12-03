@@ -12,10 +12,6 @@
 >
 > Screenshots show this fork: the app (first six) and the web UI in a browser (last two). See [What changed in this fork](#what-changed-in-this-fork) and
 > [License and attribution](#license-and-attribution).
->
-> This fork was developed with AI assistance and reviewed/tested by the repository author.
-
-
 
 A simple local file server app for Android. Download and upload files quickly across devices over Wi-Fi — no cables, no cloud.
 
